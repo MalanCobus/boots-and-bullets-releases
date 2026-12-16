@@ -1,0 +1,44 @@
+# Publishes the patch pushed in parts to an upload-* branch as the only release,
+# then deletes that branch so the parts do not stay in the repository.
+# The fixed download link is always:
+#   https://github.com/MalanCobus/boots-and-bullets-releases/releases/latest/download/BootsAndBullets-patch.zip
+name: Publish patch
+on:
+  push:
+    branches: ["upload-*"]
+permissions:
+  contents: write
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for every part
+        id: ready
+        run: |
+          if [ -f parts/MANIFEST ]; then echo "go=1" >> "$GITHUB_OUTPUT"; else echo "upload not finished yet"; fi
+      - name: Join and check
+        if: steps.ready.outputs.go == '1'
+        run: |
+          cat parts/*.part > BootsAndBullets-patch.zip
+          want=$(sed -n 's/^sha256 //p' parts/MANIFEST)
+          got=$(sha256sum BootsAndBullets-patch.zip | cut -d' ' -f1)
+          [ "$want" = "$got" ] || { echo "checksum mismatch: $got, expected $want"; exit 1; }
+          echo "VERSION=$(sed -n 's/^version //p' parts/MANIFEST)" >> "$GITHUB_ENV"
+      - name: Replace the release
+        if: steps.ready.outputs.go == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for t in $(gh release list --limit 100 --json tagName --jq '.[].tagName'); do
+            gh release delete "$t" --yes --cleanup-tag
+          done
+          gh release create "patch-$VERSION" BootsAndBullets-patch.zip --target main --latest \
+            --title "Boots & Bullets patch $VERSION" \
+            --notes "Patch $VERSION. Unzip next to BootsAndBullets.exe (the full game, version 6.20, must be installed). It replaces any older patch."
+      - name: Remove the upload branch
+        if: steps.ready.outputs.go == '1'
+        run: git push origin --delete "${GITHUB_REF_NAME}"
